@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CSV Validator - ISIC Metadata</title>
+    <script src="https://cdn.jsdelivr.net/pyodide/v0.26.2/full/pyodide.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100">
+    <div class="max-w-4xl mx-auto py-10 px-6">
+        <h1 class="text-3xl font-bold text-gray-800 border-b-2 border-green-500 pb-3 mb-6">
+            CSV Validator - ISIC Metadata
+        </h1>
+        
+        <div class="bg-white border-2 border-dashed border-gray-300 rounded-lg p-8 text-center">
+            <p class="text-lg mb-2">Upload a CSV file to validate against ISIC metadata schema</p>
+            <p class="text-sm text-gray-600 mb-4">Validates using the MetadataRow schema from isic-metadata library</p>
+            <input type="file" id="csvFile" accept=".csv" class="mb-4">
+            <br>
+            <button id="validateBtn" disabled 
+                    class="bg-green-500 text-white px-5 py-2 rounded hover:bg-green-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors">
+                Validate CSV
+            </button>
+        </div>
+
+        <div class="bg-white rounded-lg p-6 mt-6 border border-gray-200">
+            <h2 class="text-xl font-semibold text-gray-800 mb-4">Sample Adversarial CSV</h2>
+            <p class="text-sm text-gray-600 mb-3">Test with a pre-loaded CSV containing various edge cases and invalid data:</p>
+            <div class="bg-gray-50 rounded p-4 mb-4 max-h-64 overflow-y-auto">
+                <pre class="text-xs font-mono text-gray-700" id="samplePreview"></pre>
+            </div>
+            <button id="trySampleBtn" disabled
+                    class="bg-blue-500 text-white px-5 py-2 rounded hover:bg-blue-600 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors">
+                Try Sample CSV
+            </button>
+        </div>
+        
+        <div id="results" class="mt-6"></div>
+    </div>
+
+    <script>
+        let pyodide = null;
+        let fileContent = null;
+        
+        const sampleCSV = `age,sex,anatom_site_general,patient_id,lesion_id,image_type
+30,male,head/neck,P001,L001,dermoscopic
+25,female,upper extremity,P002,L002,clinical
+-5,male,lower extremity,P003,L003,dermoscopic
+86,female,trunk,P004,L004,clinical
+100,unknown,head/neck,P005,L005,dermoscopic
+45,MALE,upper extremity,P006,L006,clinical
+50,Female,lower extremity,P007,L007,dermoscopic
+  35  ,  male  ,trunk,  P008  ,  L008  ,clinical
+40,,head/neck,P009,L009,dermoscopic
+,female,upper extremity,P010,L010,clinical
+55,male,,P011,L011,dermoscopic
+60,female,invalid_site,P012,L012,clinical
+65,male,head/neck,P013,L013,dermoscopic
+70,other,trunk,P014,L014,clinical
+75,male,head/neck,,L015,dermoscopic
+80,female,upper extremity,P016,,clinical
+42,male,oral/genital,P017,L017,dermoscopic
+38,female,palms/soles,P018,L018,clinical
+33,male,head/neck,P019,L019,invalid_type
+28,female,trunk,P020,L020,rcm
+0,male,lower extremity,P021,L021,dermoscopic
+85,female,head/neck,P022,L022,clinical
+50.5,male,trunk,P023,L023,dermoscopic
+abc,female,upper extremity,P024,L024,clinical
+45,123,lower extremity,P025,L025,dermoscopic`;
+        
+        async function main() {
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML = '<div class="text-gray-600 italic">Loading Python environment...</div>';
+            
+            pyodide = await loadPyodide();
+            await pyodide.loadPackage("micropip");
+            
+            const micropip = pyodide.pyimport("micropip");
+            await micropip.install("isic-metadata");
+            
+            pyodide.runPython(`
+import csv
+import io
+from isic_metadata.metadata import MetadataRow
+from pydantic import ValidationError
+from collections import defaultdict
+
+def validate_csv(csv_content):
+    error_map = defaultdict(list)
+    valid_rows = 0
+    total_rows = 0
+    
+    reader = csv.DictReader(io.StringIO(csv_content))
+    
+    for row_num, row in enumerate(reader, start=2):  # Start at 2 (header is row 1)
+        total_rows += 1
+        try:
+            MetadataRow(**row)
+            valid_rows += 1
+        except ValidationError as e:
+            for error in e.errors():
+                field = '.'.join(str(loc) for loc in error['loc'])
+                msg = error['msg']
+                error_key = f"{field}: {msg}"
+                error_map[error_key].append(row_num)
+        except Exception as e:
+            error_key = str(e)
+            error_map[error_key].append(row_num)
+    
+    # Format errors with batching
+    formatted_errors = []
+    for error_msg, row_nums in error_map.items():
+        if len(row_nums) == 1:
+            formatted_errors.append(f"Row {row_nums[0]}, {error_msg}")
+        else:
+            example_rows = row_nums[:3]
+            example_str = ", ".join(str(r) for r in example_rows)
+            if len(row_nums) > 3:
+                example_str += "..."
+            formatted_errors.append(
+                f"{error_msg} (occurs in {len(row_nums)} rows, examples: row {example_str})"
+            )
+    
+    return {
+        'success': len(formatted_errors) == 0,
+        'errors': formatted_errors,
+        'valid_rows': valid_rows,
+        'total_rows': total_rows
+    }
+            `);
+            
+            resultsDiv.innerHTML = '';
+            document.getElementById('validateBtn').disabled = false;
+            document.getElementById('trySampleBtn').disabled = false;
+            
+            // Display sample CSV preview
+            document.getElementById('samplePreview').textContent = sampleCSV;
+        }
+        
+        document.getElementById('csvFile').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    fileContent = e.target.result;
+                };
+                reader.readAsText(file);
+            }
+        });
+        
+        document.getElementById('validateBtn').addEventListener('click', function() {
+            if (!fileContent) {
+                alert('Please select a CSV file first');
+                return;
+            }
+            
+            const resultsDiv = document.getElementById('results');
+            
+            try {
+                const validateFunc = pyodide.globals.get('validate_csv');
+                const result = validateFunc(fileContent).toJs();
+                
+                if (result.success) {
+                    resultsDiv.innerHTML = `
+                        <div class="bg-green-100 border border-green-400 text-green-800 rounded-lg p-4">
+                            <h3 class="text-lg font-semibold mb-2">✓ Validation Successful!</h3>
+                            <p>All ${result.total_rows} rows are valid.</p>
+                        </div>
+                    `;
+                } else {
+                    resultsDiv.innerHTML = `
+                        <div class="bg-red-100 border border-red-400 text-red-800 rounded-lg p-4">
+                            <h3 class="text-lg font-semibold mb-2">✗ Validation Failed</h3>
+                            <p class="mb-3">${result.valid_rows} out of ${result.total_rows} rows are valid.</p>
+                            <p class="font-semibold mb-2">Errors found:</p>
+                            <div class="space-y-1">
+                                ${result.errors.map(err => `<div class="font-mono text-sm">• ${err}</div>`).join('')}
+                            </div>
+                        </div>
+                    `;
+                }
+            } catch (error) {
+                resultsDiv.innerHTML = `
+                    <div class="bg-red-100 border border-red-400 text-red-800 rounded-lg p-4">
+                        <h3 class="text-lg font-semibold mb-2">✗ Error Processing CSV</h3>
+                        <p>${error.message}</p>
+                    </div>
+                `;
+            }
+        });
+        
+        document.getElementById('trySampleBtn').addEventListener('click', function() {
+            fileContent = sampleCSV;
+            document.getElementById('validateBtn').click();
+        });
+        
+        main();
+    </script>
+</body>
+</html>

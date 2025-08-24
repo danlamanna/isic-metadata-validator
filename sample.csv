@@ -1,0 +1,8 @@
+name,age,email
+John Doe,30,john@example.com
+Jane Smith,25,jane@example.com
+Invalid Age,5,bad@example.com
+Missing Email,40,not-an-email
+Empty Name,,empty@example.com
+Bob Wilson,200,bob@example.com
+Alice Cooper,35,alice@example.com
